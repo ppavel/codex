@@ -394,6 +394,7 @@ impl ChatWidget {
             status_line_git_summary_context: None,
             status_line_git_summary_pending: None,
             status_line_git_summary_lookup_complete: false,
+            status_line_limit_refresh_at: None,
             status_line_workspace_headline: None,
             status_line_workspace_headline_pending_request_id: None,
             status_line_workspace_headline_last_requested_at: None,

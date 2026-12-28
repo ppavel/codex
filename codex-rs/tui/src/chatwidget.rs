@@ -872,6 +872,8 @@ pub(crate) struct ChatWidget {
     status_line_git_summary_pending: Option<tokio_util::task::AbortOnDropHandle<()>>,
     // True once we've attempted a Git summary lookup for the current CWD.
     status_line_git_summary_lookup_complete: bool,
+    // Unix second when the next visible limit countdown changes.
+    status_line_limit_refresh_at: Option<i64>,
     // Cached workspace notification headline for the status line.
     status_line_workspace_headline: Option<String>,
     // Request ID for the async workspace headline fetch currently in flight.
@@ -1327,6 +1329,7 @@ impl ChatWidget {
             self.refresh_terminal_title();
         }
         self.refresh_status_line_if_workspace_headline_due();
+        self.tick_status_line_limits();
         self.refresh_thread_usage_if_settlement_due();
         self.refresh_terminal_program_status();
     }

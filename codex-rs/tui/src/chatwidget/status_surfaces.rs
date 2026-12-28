@@ -210,6 +210,7 @@ impl ChatWidget {
     }
 
     fn refresh_status_line_from_selections(&mut self, selections: &StatusSurfaceSelections) {
+        self.status_line_limit_refresh_at = None;
         if self.refresh_provider_footer() {
             return;
         }
@@ -220,9 +221,21 @@ impl ChatWidget {
             return;
         }
 
+        let now = chrono::Utc::now().timestamp();
         let mut segments = Vec::new();
         for item in &selections.status_line_items {
-            if let Some(value) = self.status_line_value_for_item(*item) {
+            if let Some((window, is_secondary)) = self.status_line_limit_window(*item)
+                && let Some(reset) = window.resets_at_unix
+                && let Some((eta, next)) = limit_eta(reset, now)
+            {
+                let label = limit_label_for_window(window.window_minutes, is_secondary);
+                let value = self.status_line_limit_display(window, &label, Some(&eta));
+                segments.push((*item, value));
+                self.status_line_limit_refresh_at = Some(
+                    self.status_line_limit_refresh_at
+                        .map_or(next, |old| old.min(next)),
+                );
+            } else if let Some(value) = self.status_line_value_for_item(*item) {
                 segments.push((*item, value));
             }
         }
@@ -234,6 +247,39 @@ impl ChatWidget {
             self.status_line_pull_request_url(),
         );
         self.set_status_line(line.map(Into::into));
+    }
+
+    pub(super) fn tick_status_line_limits(&mut self) {
+        let Some(next) = self.status_line_limit_refresh_at else {
+            return;
+        };
+        let now = chrono::Utc::now();
+        if next <= now.timestamp() {
+            // Only refresh the footer. No new usage request or git lookup is needed.
+            self.refresh_status_line_from_selections(&self.status_surface_selections());
+        }
+        // The frame scheduler coalesces requests, so re-arm after earlier draws too.
+        if let Some(next) = self.status_line_limit_refresh_at {
+            let delay = (next * 1000 - now.timestamp_millis())
+                .clamp(/*min*/ 1, /*max*/ 3_600_000);
+            self.frame_requester
+                .schedule_frame_in(Duration::from_millis(delay as u64));
+        }
+    }
+
+    fn status_line_limit_window(
+        &self,
+        item: StatusLineItem,
+    ) -> Option<(&RateLimitWindowDisplay, bool)> {
+        match item {
+            StatusLineItem::FiveHourLimit => {
+                five_hour_status_window(self.rate_limit_snapshots_by_limit_id.get("codex")?)
+            }
+            StatusLineItem::WeeklyLimit => {
+                weekly_status_window(self.rate_limit_snapshots_by_limit_id.get("codex")?)
+            }
+            _ => None,
+        }
     }
 
     /// Clears the terminal title Codex most recently wrote, if any.
@@ -910,21 +956,10 @@ impl ChatWidget {
             StatusLineItem::ContextUsed => self
                 .status_line_context_used_percent()
                 .map(|used| format!("Context {used}% used")),
-            StatusLineItem::FiveHourLimit => {
-                let (window, is_secondary) = self
-                    .rate_limit_snapshots_by_limit_id
-                    .get("codex")
-                    .and_then(five_hour_status_window)?;
+            StatusLineItem::FiveHourLimit | StatusLineItem::WeeklyLimit => {
+                let (window, is_secondary) = self.status_line_limit_window(item)?;
                 let label = limit_label_for_window(window.window_minutes, is_secondary);
-                self.status_line_limit_display(Some(window), &label)
-            }
-            StatusLineItem::WeeklyLimit => {
-                let (window, is_secondary) = self
-                    .rate_limit_snapshots_by_limit_id
-                    .get("codex")
-                    .and_then(weekly_status_window)?;
-                let label = limit_label_for_window(window.window_minutes, is_secondary);
-                self.status_line_limit_display(Some(window), &label)
+                Some(self.status_line_limit_display(window, &label, /*eta*/ None))
             }
             StatusLineItem::CodexVersion => Some(CODEX_CLI_VERSION.to_string()),
             StatusLineItem::ContextWindowSize => self
@@ -1285,6 +1320,24 @@ impl ChatWidget {
         truncated.push_str("...");
         truncated
     }
+}
+
+/// Compact countdown and the first Unix second at which its text changes.
+pub(super) fn limit_eta(reset: i64, now: i64) -> Option<(String, i64)> {
+    let seconds = reset.checked_sub(now)?;
+    if seconds <= 0 {
+        return None;
+    }
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    let (text, step) = if hours >= 24 {
+        (format!("{}d{}h", hours / 24, hours % 24), 3600)
+    } else if hours > 0 {
+        (format!("{hours}h{minutes:02}m"), 60)
+    } else {
+        (format!("{minutes}m"), 60)
+    };
+    Some((text, now + (seconds % step + 1).min(seconds)))
 }
 
 fn five_hour_status_window(

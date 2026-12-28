@@ -1158,6 +1158,79 @@ async fn status_line_uses_secondary_fallback_for_unsupported_window() {
     );
 }
 
+#[test]
+fn status_line_limit_eta_tracks_display_boundaries() {
+    use super::super::status_surfaces::limit_eta;
+
+    let now = 100;
+    for (seconds, text, delay) in [
+        (4 * 86400 + 19 * 3600 + 500, "4d19h", 501),
+        (86400, "1d0h", 1),
+        (86399, "23h59m", 60),
+        (3600 + 3 * 60, "1h03m", 1),
+        (3600, "1h00m", 1),
+        (3599, "59m", 60),
+        (60, "1m", 1),
+        (59, "0m", 59),
+    ] {
+        assert_eq!(
+            limit_eta(now + seconds, now),
+            Some((text.to_string(), now + delay))
+        );
+    }
+    assert_eq!(limit_eta(now, now), None);
+    assert_eq!(limit_eta(now - 1, now), None);
+}
+
+#[tokio::test]
+async fn status_line_limit_eta_refreshes_both_windows_while_idle() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.local_settings.tui.status_line = Some(vec![
+        "five-hour-limit".to_string(),
+        "weekly-limit".to_string(),
+    ]);
+    let now = chrono::Utc::now().timestamp();
+    let mut limits = snapshot(/*percent*/ 27.0);
+    limits.primary = Some(RateLimitWindow {
+        used_percent: 27,
+        window_duration_mins: Some(300),
+        resets_at: Some(now + 2 * 3600 + 14 * 60 + 30),
+    });
+    limits.secondary = Some(RateLimitWindow {
+        used_percent: 58,
+        window_duration_mins: Some(10080),
+        resets_at: Some(now + 4 * 86400 + 19 * 3600 + 500),
+    });
+    chat.on_rate_limit_snapshot(Some(limits));
+    assert_eq!(
+        status_line_text(&chat).as_deref(),
+        Some("5h 73% 2h14m · 7d 42% 4d19h")
+    );
+    assert_eq!(chat.status_line_limit_refresh_at, Some(now + 31));
+    let (requester, mut frames) = FrameRequester::test_channel();
+    chat.frame_requester = requester;
+    chat.tick_status_line_limits();
+    assert!(frames.try_recv().is_ok());
+
+    // Simulate a draw after the first window expired without a new usage event.
+    let cached = chat
+        .rate_limit_snapshots_by_limit_id
+        .get_mut("codex")
+        .unwrap();
+    cached.primary.as_mut().unwrap().resets_at_unix = Some(now - 1);
+    chat.status_line_limit_refresh_at = Some(now);
+    chat.pre_draw_tick();
+    assert_eq!(
+        status_line_text(&chat).as_deref(),
+        Some("5h 73% left · 7d 42% 4d19h")
+    );
+    assert_eq!(chat.status_line_limit_refresh_at, Some(now + 501));
+
+    chat.on_rate_limit_snapshot(/*snapshot*/ None);
+    assert_eq!(chat.status_line_limit_refresh_at, None);
+    assert_eq!(status_line_text(&chat), None);
+}
+
 #[tokio::test]
 async fn status_line_legacy_limit_items_prefer_matching_windows() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;

@@ -445,12 +445,18 @@ impl ChatWidget {
 
     pub(super) fn status_line_limit_display(
         &self,
-        window: Option<&RateLimitWindowDisplay>,
+        window: &RateLimitWindowDisplay,
         label: &str,
-    ) -> Option<String> {
-        let window = window?;
+        eta: Option<&str>,
+    ) -> String {
         let remaining = (100.0f64 - window.used_percent).clamp(0.0f64, 100.0f64);
-        Some(format!("{label} {remaining:.0}% left"))
+        match eta {
+            Some(eta) => {
+                let label = if label == "weekly" { "7d" } else { label };
+                format!("{label} {remaining:.0}% {eta}")
+            }
+            None => format!("{label} {remaining:.0}% left"),
+        }
     }
 
     pub(super) fn status_line_reasoning_effort_label(
